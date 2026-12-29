@@ -35,7 +35,7 @@ from pfl.data.dataset import Dataset
 from pfl.hyperparam import ModelHyperParams
 from pfl.internal.ops import get_tf_major_version
 from pfl.internal.platform.generic_platform import GenericPlatform
-from pfl.metrics import MetricName, Metrics, StringMetricName, Weighted, get_overall_value
+from pfl.metrics import Histogram, MetricName, Metrics, SkipSerialization, StringMetricName, Weighted, get_overall_value
 from pfl.model.base import StatefulModel
 from pfl.model.ema import CentralExponentialMovingAverage
 
@@ -889,3 +889,35 @@ class TestWandbCallback:
         mock_wandb.finish.assert_not_called()
         cb.on_train_end(model=mock_model)
         mock_wandb.finish.assert_called_once()
+
+    @patch('pfl.callback.wandb.WandbCallback.wandb')
+    def test_histograms(self, mock_wandb, mock_model):
+        cb = WandbCallback('project')
+        hist = Histogram([2, 3], [0, 1, 4])
+        hidden = SkipSerialization(StringMetricName('hidden'))
+        metrics = Metrics([('loss', Weighted(6, 2)), ('scores', hist),
+                           (hidden, hist)])
+        cb.after_central_iteration(metrics, mock_model, central_iteration=7)
+        mock_wandb.Histogram.assert_called_once_with(
+            np_histogram=(hist.bin_counts, hist.bins))
+        mock_wandb.log.assert_called_once_with(
+            {
+                'Loss': 3,
+                'Scores': mock_wandb.Histogram.return_value
+            }, step=7)
+
+    @patch('pfl.callback.wandb.WandbCallback.wandb')
+    def test_selected_summary_histogram(self, mock_wandb, mock_model):
+        name = SkipSerialization(StringMetricName('loss | histogram'))
+        cb = WandbCallback('project', wandb_histogram_names=[str(name)])
+        hist = Histogram(list(range(1000)), list(range(1001)))
+        metrics = Metrics([(name, hist)])
+        cb.after_central_iteration(metrics, mock_model, central_iteration=3)
+        counts, bins = mock_wandb.Histogram.call_args[1]['np_histogram']
+        assert len(counts) <= 512
+        assert len(bins) == len(counts) + 1
+        assert (bins[0], bins[-1]) == (0, 1000)
+        np.testing.assert_array_equal(
+            counts, [sum(range(a, b)) for a, b in zip(bins[:-1], bins[1:])])
+        mock_wandb.log.assert_called_once_with(
+            {'Loss | histogram': mock_wandb.Histogram.return_value}, step=3)
